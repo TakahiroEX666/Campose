@@ -11,6 +11,7 @@ import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import com.takahiro.layer.model.NormalizedBox
 import kotlinx.coroutines.tasks.await
+import java.nio.FloatBuffer
 
 class RefSubjectAnalyzer(private val context: Context) {
 
@@ -25,11 +26,11 @@ class RefSubjectAnalyzer(private val context: Context) {
         val bitmap = loadBitmap(uri) ?: return null
         val inputImage = InputImage.fromBitmap(bitmap, 0)
         val result = segmenter.process(inputImage).await()
-        val mask = result.foregroundConfidenceMask ?: return null
+        val mask: FloatBuffer = result.foregroundConfidenceMask ?: return null
 
-        val width = mask.width
-        val height = mask.height
-        if (width <= 0 || height <= 0) return null
+        val width = inputImage.width
+        val height = inputImage.height
+        if (width <= 0 || height <= 0 || mask.capacity() < width * height) return null
 
         var minX = width
         var maxX = -1
@@ -38,8 +39,9 @@ class RefSubjectAnalyzer(private val context: Context) {
         var activePixels = 0
 
         for (y in 0 until height) {
+            val rowOffset = y * width
             for (x in 0 until width) {
-                val conf = mask.get(x, y)
+                val conf = mask.get(rowOffset + x)
                 if (conf >= 0.5f) {
                     activePixels++
                     if (x < minX) minX = x
@@ -50,8 +52,8 @@ class RefSubjectAnalyzer(private val context: Context) {
             }
         }
 
-        // Require meaningful subject area (> 3% of image)
-        if (activePixels < (width * height * 0.03f).toInt() || maxX <= minX || maxY <= minY) {
+        val minActivePixels = ((width.toLong() * height.toLong()) * 0.03f).toInt()
+        if (activePixels < minActivePixels || maxX <= minX || maxY <= minY) {
             return null
         }
 
