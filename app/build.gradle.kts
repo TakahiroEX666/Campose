@@ -46,11 +46,13 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
-   // ML Kit Pose Detection (live camera stream)
+    // ML Kit Pose Detection (live camera stream)
     implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
 
-    // ML Kit Subject Segmentation (one-time analysis on Pinterest Ref image)
+    // ML Kit Subject Segmentation & Google Play Services Module Install
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    implementation("com.google.android.gms:play-services-base:18.5.0")
+    implementation("com.google.android.gms:play-services-tasks:18.2.0")
 
     // Coroutines await for ML Kit Task
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
