@@ -22,14 +22,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +92,7 @@ fun CameraGuidanceScreen() {
 
     DisposableEffect(Unit) {
         tracker.start()
+        refAnalyzer.ensureModuleInstalled()
         onDispose {
             tracker.stop()
             refAnalyzer.close()
@@ -105,6 +104,11 @@ fun CameraGuidanceScreen() {
     var refImageUri by remember { mutableStateOf<Uri?>(null) }
     var refAlpha by remember { mutableFloatStateOf(0.32f) }
     var isMirrored by remember { mutableStateOf(false) }
+
+    // Locked target roll & pitch angles while framing
+    var lockedRollDeg by remember { mutableStateOf<Float?>(null) }
+    var lockedPitchDeg by remember { mutableStateOf<Float?>(null) }
+    val lockToleranceDeg = 2.0f
 
     LaunchedEffect(refImageUri) {
         val uri = refImageUri ?: return@LaunchedEffect
@@ -133,37 +137,60 @@ fun CameraGuidanceScreen() {
 
     val subjectBox = liveSubject.box
     val targetBox = spec.targetSubjectBox
-    val isLevel = abs(attitude.rollDeg) <= spec.rollToleranceDeg
+    val effectiveTargetBox = if (isMirrored) {
+        targetBox.copy(
+            left = 1f - targetBox.right,
+            right = 1f - targetBox.left
+        )
+    } else {
+        targetBox
+    }
+
+    val targetRoll = lockedRollDeg ?: 0f
+    val rollDelta = attitude.rollDeg - targetRoll
+    val pitchDelta = lockedPitchDeg?.let { attitude.pitchDeg - it } ?: 0f
+
+    val isAngleMatched = if (lockedRollDeg != null && lockedPitchDeg != null) {
+        abs(rollDelta) <= lockToleranceDeg && abs(pitchDelta) <= lockToleranceDeg
+    } else {
+        abs(attitude.rollDeg) <= spec.rollToleranceDeg
+    }
 
     val isSubjectAligned = spec.mode == GuideMode.PORTRAIT_80_20 &&
         liveSubject.detected &&
         subjectBox != null &&
-        abs(subjectBox.centerX - targetBox.centerX) <= 0.08f &&
-        (subjectBox.height / targetBox.height) in 0.78f..1.22f
+        abs(subjectBox.centerX - effectiveTargetBox.centerX) <= 0.045f &&
+        (subjectBox.height / effectiveTargetBox.height) in 0.85f..1.15f
 
-    val isReady = isLevel && (spec.mode == GuideMode.LANDSCAPE_70_30 || isSubjectAligned)
+    val isReady = isAngleMatched && (spec.mode == GuideMode.LANDSCAPE_70_30 || isSubjectAligned)
     val statusColor = if (isReady) Color(0xFF34D399) else Color(0xFFFACC15)
 
     val cueText = when {
-        attitude.rollDeg > spec.rollToleranceDeg ->
+        lockedRollDeg != null && abs(rollDelta) > lockToleranceDeg ->
+            if (rollDelta > 0f) "เอียงซ้ายอีก ${abs(rollDelta).roundToInt()}° (ล็อกมุม)"
+            else "เอียงขวาอีก ${abs(rollDelta).roundToInt()}° (ล็อกมุม)"
+        lockedPitchDeg != null && abs(pitchDelta) > lockToleranceDeg ->
+            if (pitchDelta > 0f) "ก้มกล้องลงอีก ${abs(pitchDelta).roundToInt()}° (ล็อกมุม)"
+            else "เงยกล้องขึ้นอีก ${abs(pitchDelta).roundToInt()}° (ล็อกมุม)"
+        lockedRollDeg == null && attitude.rollDeg > spec.rollToleranceDeg ->
             "เอียงซ้ายอีก ${abs(attitude.rollDeg).roundToInt()}°"
-        attitude.rollDeg < -spec.rollToleranceDeg ->
+        lockedRollDeg == null && attitude.rollDeg < -spec.rollToleranceDeg ->
             "เอียงขวาอีก ${abs(attitude.rollDeg).roundToInt()}°"
         spec.mode == GuideMode.PORTRAIT_80_20 && liveSubject.detected && subjectBox != null -> {
-            val dx = subjectBox.centerX - targetBox.centerX
-            val heightRatio = subjectBox.height / targetBox.height
+            val dx = subjectBox.centerX - effectiveTargetBox.centerX
+            val heightRatio = subjectBox.height / effectiveTargetBox.height
             when {
-                dx > 0.08f -> "ขยับคน/กล้องไปทางซ้าย (หาสัดส่วน 80/20)"
-                dx < -0.08f -> "ขยับคน/กล้องไปทางขวา"
-                heightRatio > 1.22f -> "ถอยหลังอีกนิดให้ตัวสูงเท่ากรอบ Ref"
-                heightRatio < 0.78f -> "ขยับเข้าใกล้อีกนิดให้ตัวเต็มกรอบ Ref"
-                else -> "ตรงกรอบ Ref แล้ว • กดถ่ายได้เลย"
+                dx > 0.045f -> "ขยับคน/กล้องไปทางซ้าย (หาสัดส่วน 80/20)"
+                dx < -0.045f -> "ขยับคน/กล้องไปทางขวา"
+                heightRatio > 1.15f -> "ถอยหลังอีกนิดให้ขนาดเท่ากรอบ Ref"
+                heightRatio < 0.85f -> "ขยับเข้าใกล้อีกนิดให้ขนาดเท่ากรอบ Ref"
+                else -> "มุมและกรอบตรง Ref แล้ว • กดถ่ายได้เลย"
             }
         }
         spec.mode == GuideMode.PORTRAIT_80_20 ->
-            "จัดคนให้อยู่ในกรอบซ้าย (80/20)"
+            "จัดตัวแบบให้อยู่ในกรอบ Ref"
         else ->
-            "ระดับตรงแล้ว • วางเส้นขอบฟ้าตามเส้นไกด์ (70/30)"
+            "มุมตรงแล้ว • วางเส้นขอบฟ้าตามเส้นไกด์ (70/30)"
     }
 
     Box(
@@ -222,7 +249,7 @@ fun CameraGuidanceScreen() {
             )
         }
 
-        // 3. Composition, Live Pose & Roll Level Canvas Overlay
+        // 3. Composition, Live Pose & Roll/Pitch Level Canvas Overlay
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -256,16 +283,14 @@ fun CameraGuidanceScreen() {
             }
 
             if (spec.mode == GuideMode.PORTRAIT_80_20) {
-                // Target reference box (extracted from Ref or default)
                 drawRoundRect(
                     color = Color.White.copy(alpha = 0.85f),
-                    topLeft = Offset(w * targetBox.left, h * targetBox.top),
-                    size = Size(w * targetBox.width, h * targetBox.height),
+                    topLeft = Offset(w * effectiveTargetBox.left, h * effectiveTargetBox.top),
+                    size = Size(w * effectiveTargetBox.width, h * effectiveTargetBox.height),
                     cornerRadius = CornerRadius(24f, 24f),
                     style = Stroke(width = 4f, pathEffect = dash)
                 )
 
-                // Live detected subject box
                 if (liveSubject.detected && subjectBox != null) {
                     val boxColor = if (isSubjectAligned) Color(0xFF34D399) else Color(0xFF38BDF8)
                     drawRoundRect(
@@ -287,26 +312,39 @@ fun CameraGuidanceScreen() {
                 )
             }
 
-            // Center Roll Level Indicator
-            val center = Offset(w / 2f, h - 250f)
-            drawLine(
-                color = Color.White.copy(alpha = 0.35f),
-                start = Offset(center.x - 120f, center.y),
-                end = Offset(center.x + 120f, center.y),
-                strokeWidth = 3f,
-                pathEffect = dash
-            )
-            rotate(degrees = -attitude.rollDeg, pivot = center) {
+            // Center Roll & Pitch Level Indicator
+            val center = Offset(w / 2f, h - 260f)
+
+            // Target reference line (rotates to lockedRollDeg or 0 deg)
+            rotate(degrees = -targetRoll, pivot = center) {
+                drawLine(
+                    color = if (lockedRollDeg != null) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f),
+                    start = Offset(center.x - 120f, center.y),
+                    end = Offset(center.x + 120f, center.y),
+                    strokeWidth = 3f,
+                    pathEffect = dash
+                )
+            }
+
+            // Live device roll line (shifted vertically by locked pitch delta when locked)
+            val pitchOffsetPx = if (lockedPitchDeg != null) {
+                (pitchDelta * 4f).coerceIn(-60f, 60f)
+            } else {
+                0f
+            }
+            val liveCenter = Offset(center.x, center.y + pitchOffsetPx)
+
+            rotate(degrees = -attitude.rollDeg, pivot = liveCenter) {
                 drawLine(
                     color = statusColor,
-                    start = Offset(center.x - 85f, center.y),
-                    end = Offset(center.x + 85f, center.y),
+                    start = Offset(liveCenter.x - 85f, liveCenter.y),
+                    end = Offset(liveCenter.x + 85f, liveCenter.y),
                     strokeWidth = 6f
                 )
             }
         }
 
-        // 4. Top Guidance Pill & Mode Selector
+        // 4. Top Guidance Pill, Mode Selector & Lock Angle Readout
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -354,9 +392,21 @@ fun CameraGuidanceScreen() {
                     }
                 }
             }
+
+            if (lockedRollDeg != null && lockedPitchDeg != null) {
+                Text(
+                    text = "ล็อกมุม R:${lockedRollDeg!!.roundToInt()}° / P:${lockedPitchDeg!!.roundToInt()}°  •  สด R:${attitude.rollDeg.roundToInt()}° / P:${attitude.pitchDeg.roundToInt()}°",
+                    color = Color(0xFFBAE6FD),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xAA090D16))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
         }
 
-        // 5. Bottom Controls (Pick Ref, Opacity, Mirror, Shutter)
+        // 5. Bottom Controls (Lock Angle, Pick Ref, Opacity, Mirror, Shutter)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -451,7 +501,28 @@ fun CameraGuidanceScreen() {
                         }
                 )
 
-                Spacer(modifier = Modifier.width(84.dp))
+                // Lock / Unlock Roll & Pitch Angle Button
+                val isLocked = lockedRollDeg != null && lockedPitchDeg != null
+                OutlinedButton(
+                    onClick = {
+                        if (isLocked) {
+                            lockedRollDeg = null
+                            lockedPitchDeg = null
+                        } else {
+                            lockedRollDeg = attitude.rollDeg
+                            lockedPitchDeg = attitude.pitchDeg
+                        }
+                    },
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isLocked) Color(0xFF0284C7) else Color(0xCC0F172A),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = if (isLocked) "ปลดล็อกมุม" else "Lock Angle",
+                        fontSize = 12.sp
+                    )
+                }
             }
         }
     }
